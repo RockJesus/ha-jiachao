@@ -38,6 +38,47 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# paho 2.x（CallbackAPIVersion.VERSION2）在 on_connect 里把 CONNACK 转成 MQTT v5 ReasonCode：
+# rc.value 是 v5 码（Success=0 / Bad user name or password=134 / Not authorized=135），
+# 不是 v3 的 0-5。若直接把 rc.value 交给 connack_string(int)，全部落进 "unknown reason"
+# 分支，真实原因（凭据失效被拒）被掩盖。这里统一按名字判读。
+_AUTH_FAILURE_REASONS = {
+    "Bad user name or password",
+    "Not authorized",
+    "Client identifier not valid",
+}
+_AUTH_FAILURE_CODES = {2, 4, 5}  # paho 1.x int CONNACK：标识符被拒 / 用户名密码错 / 未授权
+
+
+def _rc_name(rc) -> str:
+    """on_connect 的 rc（int 或 paho 2.x ReasonCode）→ 可读文本。"""
+    try:
+        if isinstance(rc, int):
+            return mqtt.connack_string(rc)
+        return str(rc)
+    except Exception:  # noqa: BLE001
+        return str(rc)
+
+
+def _rc_is_success(rc) -> bool:
+    try:
+        if isinstance(rc, int):
+            return rc == 0
+        return str(rc) == "Success"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rc_is_auth_failure(rc) -> bool:
+    """凭据类失败（口令过期/被拒），可尝试回云端刷新凭据后重连。"""
+    try:
+        if isinstance(rc, int):
+            return rc in _AUTH_FAILURE_CODES
+        return str(rc) in _AUTH_FAILURE_REASONS
+    except Exception:  # noqa: BLE001
+        return False
+
+
 
 class JiaChaoNotConnected(Exception):
     """MQTT 未连接时下发命令（由 light 平台转换为 HomeAssistantError 提示用户）。"""
@@ -74,6 +115,10 @@ class JiaChaoMQTT:
         self._connected = threading.Event()
         self._state_callback = None  # callable(topic, payload)
         self._connection_callback = None  # callable(is_connected: bool)
+        # 凭据被拒标记：on_connect 置位，由集成 setup 据此刷新云端凭据重连
+        self.credentials_rejected = False
+        self.last_connect_reason = ""
+        self._auth_failure_handler = None
         self._last_message: dict | None = None
         # 当前色温（wv 0-1000，0=暖 1000=冷），初始自然白
         self._last_wv = DEFAULT_WV
@@ -82,6 +127,18 @@ class JiaChaoMQTT:
 
     def set_state_callback(self, cb):
         self._state_callback = cb
+
+    @property
+    def is_connected(self) -> bool:
+        """当前是否已与 broker 建立连接。"""
+        try:
+            return bool(self.client and self.client.is_connected())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def set_auth_failure_handler(self, cb):
+        """注册认证失败回调（在 paho 网络线程触发，回调内需自行切到事件循环线程）。"""
+        self._auth_failure_handler = cb
 
     def set_connection_callback(self, cb):
         """连接状态变化回调（paho 线程调用，cb 内需自行调度回事件循环）。"""
@@ -133,19 +190,29 @@ class JiaChaoMQTT:
         host = self.sni or self.host
 
         def on_connect(cl, userdata, flags, rc, *args):
-            # paho 1.x: rc 是 int；paho 2.x VERSION2: rc 是 ReasonCode 对象
-            try:
-                rc_val = rc.value if hasattr(rc, "value") else rc
-            except AttributeError:
-                rc_val = rc
-            if rc_val == 0:
+            # paho 1.x: rc 是 int CONNACK；paho 2.x VERSION2: rc 是 ReasonCode（v5 码）
+            reason = _rc_name(rc)
+            self.last_connect_reason = reason
+            if _rc_is_success(rc):
+                self.credentials_rejected = False
+                self.last_connect_reason = ""
                 _LOGGER.debug("jiachao mqtt connected")
                 self._connected.set()
                 cl.subscribe(self._state_prefix, qos=0)
                 _LOGGER.debug("subscribed %s", self._state_prefix)
                 self._notify_connection(True)
+                return
+            if _rc_is_auth_failure(rc):
+                self.credentials_rejected = True
+                _LOGGER.error("jiachao mqtt 认证被拒（%s），将回云端刷新凭据", reason)
+                handler = self._auth_failure_handler
+                if handler is not None:
+                    try:
+                        handler()
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.warning("jiachao auth failure handler error: %s", err)
             else:
-                _LOGGER.warning("jiachao mqtt connect rc=%s", mqtt.connack_string(rc_val) if isinstance(rc_val, int) else rc_val)
+                _LOGGER.warning("jiachao mqtt connect 被拒: %s", reason)
 
         def on_disconnect(cl, userdata, *args):
             # 断线/重连期间清除连接事件：避免 connect() 复用分支误判"已连接"立即返回
@@ -177,6 +244,28 @@ class JiaChaoMQTT:
         # 等待连接（最长 15 秒）；超时不代表失败——paho 仍在后台重连
         if not self._connected.wait(timeout=15):
             _LOGGER.warning("jiachao mqtt 15 秒内未连上，后台继续重连中")
+
+    def update_credentials(self, username: str | None = None,
+                           password: str | None = None,
+                           host: str | None = None,
+                           port: int | None = None,
+                           sni: str | None = None) -> None:
+        """凭据刷新后重建连接（阻塞，在 HA 执行器线程调用）。"""
+        self.disconnect()
+        if username:
+            self.username = username
+        if password is not None:
+            self.password = password
+        if host:
+            self.host = host
+        if port:
+            self.port = port
+        if sni:
+            self.sni = sni
+        self.credentials_rejected = False
+        self.last_connect_reason = ""
+        self._connected.clear()
+        self.connect()
 
     def disconnect(self) -> None:
         if self.client:

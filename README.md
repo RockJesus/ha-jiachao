@@ -68,6 +68,7 @@
 | 收不到验证码？ | 家超服务器限频（code=471），连续失败请间隔几分钟再试；也可填自己的 App UUID 绕过 |
 | 登录被风控？ | 家超服务器可能对登录做风控，请勿高频重试 |
 | 灯的状态色温映射？ | mo=225/129 为开、224 为关（实机确认）；wv=0 → 2700K（暖）、wv=1000 → 6500K（冷）线性映射 |
+| 点开关没反应、日志提示 MQTT 认证被拒？ | 云端下发的 MQTT 口令会随会话失效。集成会自动回云端换新口令并重连（启动与运行期都覆盖），通常几秒内恢复；若持续失败请到「设置 → 设备与服务 → 家超」用账号密码重新配置一次 |
 | 怎么报 bug？ | 集成页面 → 三点菜单 → **下载诊断信息**，内容已自动脱敏（token / 密码 / UUID / 设备号），可直接贴到 Issue |
 
 ## 📡 协议实现依据
@@ -98,24 +99,3 @@
 ## 💖 支持作者
 
 [![RJ](https://img.shields.io/badge/Rock-Jesus-purple.svg)](https://rockjesus.cn)
-
-## 📜 版本历史
-
-<details>
-<summary>完整版本历史（点击展开）</summary>
-
-- **v2.3.2**（2026-11-04）：工程化补强 —— ① **修复 HA 2024.1–2024.2 兼容性 bug**：`config_entries.SOURCE_RECONFIGURE` 在这些版本不存在，直接取属性会让新建配置在选完设备后崩溃（现改为常量兜底）；② 新增 **13 个自动化测试**（config_flow 全分支 + diagnostics 脱敏），并接入 GitHub Actions 每次提交自动运行；③ 新增 `diagnostics` 诊断导出，token / 密码 / UUID 全脱敏，设备 ID 仅保留末 4 位；④ 实体 `sw_version` 改为自动读取 manifest 版本；⑤ 清理 14 个未被引用的常量；⑥ README 精简（合并中英重复段落）
-- **v2.3.1**（2026-11-04）：设备离线时不再"假装成功" —— ① MQTT 未连接时下发控制命令会向用户抛出可读错误（此前命令被静默丢弃、UI 却显示已执行）；② 断线超过 30 秒自动将实体标记为不可用，重连后立即恢复（短暂抖动不闪 UI）；③ 错误文案走翻译键，中英文双语提示
-- **v2.3.0**（2026-11-03）：完成 HACS 收录 —— manifest 显式声明 `paho-mqtt>=2.1.0`（此前依赖 HA MQTT 集成隐式携带，未配置 MQTT 的环境下集成无法加载）；审计全部 import 确认无其他未声明依赖；**hacs/default#12368 已合并，进入官方默认仓库**
-- **v2.2.9**（2026-10-30）：设备支持框架 —— 配置流程不再静默过滤非支持设备，全部列出并标注型号/支持状态
-- **v2.2.8**（2026-10-30）：① MQTT 断线后清除连接事件（此前重载时可能误判"已连接"立即返回）；② 支持同时设置亮度+色温（一次命令下发，避免状态跳变）
-- **v2.2.7**（2026-10-29）：修复 token 过期触发重新认证时的崩溃 —— `async_update_reload_and_abort` 是同步回调，`await` 会抛 TypeError
-- **v2.2.6**（2026-10-26）：修复 HACS 审核两项 —— ① 无灯光设备时 `async_show_form` 误加 `await` 导致崩溃；② reauth / reconfigure 改用 `async_update_reload_and_abort`，token 更新后立即重载
-- **v2.2.5**（2026-10-23）：README 全面优化 —— 双语、HACS 安装按钮、实体表、协议依据表、FAQ、免责声明
-- **v2.2.4**（2026-10-23）：安装说明改为「HACS 搜索优先」
-- **v2.2.3**（2026-10-22）：修复 token 过期不触发 reauth / reauth 换 UUID / MQTT 初连失败不重连 / light 在线状态恒 True 死代码
-- **v2.2.2**（2026-10-21）：按 HA 官方规范补齐（ConfigEntryAuthFailed/NotReady + reauth/reconfigure + light 实体名修复 + loggers + brand 8 图 + pyflakes 清理 + translations）
-- **v2.2.1**（2026-10-21）：严格按 HA 官方集成发布规范修复（manifest、integration_type、hacs.json、translations/en.json、hassfest + HACS Action CI、brand 图标）
-- **v2.2.0**（2026-10-21）：家超智能灯接入（账号密码登录 / 短信二次验证 / 设备发现 / 亮度色温控制 / MQTT TLS 直连）
-
-</details>

@@ -30,10 +30,15 @@ class JiaChaoCoordinator:
         self.device_alias = str(device.get("alias", device.get("name", "家超智能灯")))
         self.device_model = str(device.get("model", device.get("mpid", "")))
         self._state_listener = None
+        # 上次刷新 MQTT 凭据的时间（monotonic），用于节流
+        self.last_credential_refresh = 0.0
         self._connection_listener = None
 
-        # MQTT 参数（优先取配置时保存的设备 JSON 里的 mqtt，其次 deviceInfo，兜底默认值）
-        mqtt_cfg = device.get("mqtt") or device_info.get("mqtt") or {}
+        # MQTT 参数：必须优先用 deviceInfo 实时返回的凭据。
+        # 配置时存下的 _device["mqtt"] 口令是登录会话下发的、会过期；
+        # 若优先用旧的，broker 会一直以「用户名密码错误/未授权」拒连。
+        mqtt_cfg = (device_info.get("mqtt") if isinstance(device_info, dict) else None) \
+            or device.get("mqtt") or {}
         # host 优先用域名（SNI），避免 IP 直连证书校验失败（真实证书只对域名有效）
         host = mqtt_cfg.get("domain") or MQTT_DEFAULT_SNI
         port = int(mqtt_cfg.get("port") or MQTT_DEFAULT_PORT)
