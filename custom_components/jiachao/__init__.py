@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import time
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -24,6 +25,36 @@ _LOGGER = logging.getLogger(__name__)
 # 凭据刷新节流（秒）：避免云端风控下反复登录
 REFRESH_MIN_INTERVAL = 300
 
+# 持久通知 id（固定值，保证同一问题只留一条，重复触发只更新内容）
+NOTIFY_ID = "jiachao_mqtt_auth"
+
+
+def _notify_auth_issue(hass: HomeAssistant, kicked: bool, reason: str) -> None:
+    """MQTT 凭据被拒且自动恢复失败时，在 HA 通知面板留一条可点开看的提示。"""
+    if kicked:
+        message = (
+            f"家超云端在换新口令后仍拒绝 HA 的 MQTT 凭据（{reason}）。\n\n"
+            "最常见原因：**手机 App 重新登录过**，把 HA 的会话顶下线了。\n\n"
+            "处理：设置 → 设备与服务 → 「家超 睡眠灯」→ 重新配置，输入账号密码即可恢复"
+            "（同一账号，不需要改任何设备设置）。"
+        )
+        title = "家超灯：会话被顶下线，需要重新登录"
+    else:
+        message = (
+            f"家超灯无法建立 MQTT 连接，自动刷新凭据也没成功（{reason}）。\n\n"
+            "处理：设置 → 设备与服务 → 「家超 睡眠灯」→ 重新配置，输入账号密码"
+            "（若提示需要短信验证码，填入自己 App 抓到的 UUID 可免验证）。"
+        )
+        title = "家超灯：需要重新登录"
+    persistent_notification.async_create(
+        hass, message, title=title, notification_id=NOTIFY_ID,
+    )
+
+
+def _dismiss_auth_notification(hass: HomeAssistant) -> None:
+    """连接恢复后撤掉旧的告警通知。"""
+    persistent_notification.async_dismiss(hass, NOTIFY_ID)
+
 
 async def _async_refresh_mqtt_credentials(
     hass: HomeAssistant, entry: ConfigEntry, api: JiaChaoAPI,
@@ -39,6 +70,7 @@ async def _async_refresh_mqtt_credentials(
         _LOGGER.debug("jiachao 凭据刷新节流中（%s），跳过", trigger)
         return False
     coordinator.last_credential_refresh = now
+    coordinator.refresh_was_kicked = False
 
     username = entry.data.get("username", "")
     password = entry.data.get("password", "")
@@ -96,13 +128,31 @@ async def _async_refresh_mqtt_credentials(
     hass.config_entries.async_update_entry(entry, data=data)
 
     if coordinator.mqtt.credentials_rejected:
+        coordinator.refresh_was_kicked = True
         _LOGGER.error(
-            "jiachao 已刷新 MQTT 凭据但仍被拒绝（%s），可能为云端限制或账号在 App 端占用",
+            "jiachao 已刷新 MQTT 凭据但仍被拒绝（%s），可能为账号在 App 端重新登录顶掉会话",
             coordinator.mqtt.last_connect_reason,
         )
         return False
     _LOGGER.info("jiachao MQTT 凭据已刷新并重连成功（触发场景：%s）", trigger)
     return True
+
+
+async def _async_recover_mqtt(
+    hass: HomeAssistant, entry: ConfigEntry, api: JiaChaoAPI,
+    coordinator, trigger: str,
+) -> bool:
+    """认证被拒时尝试自动恢复；成功撤通知，失败在通知面板留下可操作提示。"""
+    ok = await _async_refresh_mqtt_credentials(hass, entry, api, coordinator, trigger)
+    if ok or coordinator.mqtt.is_connected:
+        _dismiss_auth_notification(hass)
+        return True
+    _notify_auth_issue(
+        hass,
+        kicked=bool(getattr(coordinator, "refresh_was_kicked", False)),
+        reason=coordinator.mqtt.last_connect_reason or "连接超时",
+    )
+    return False
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -171,15 +221,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # 启动即被拒（口令过期）→ 回云端换新口令重连
     if coordinator.mqtt.credentials_rejected:
-        await _async_refresh_mqtt_credentials(
-            hass, entry, api, coordinator, trigger="setup",
-        )
+        await _async_recover_mqtt(hass, entry, api, coordinator, trigger="setup")
+    elif coordinator.mqtt.is_connected:
+        _dismiss_auth_notification(hass)
 
     # 运行期重连被拒时同样刷新（回调在 paho 线程，切回事件循环线程执行）
     def _on_auth_failure() -> None:
         hass.loop.call_soon_threadsafe(
             hass.async_create_task,
-            _async_refresh_mqtt_credentials(
+            _async_recover_mqtt(
                 hass, entry, api, coordinator, trigger="reconnect",
             ),
         )

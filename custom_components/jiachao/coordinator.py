@@ -32,6 +32,8 @@ class JiaChaoCoordinator:
         self._state_listener = None
         # 上次刷新 MQTT 凭据的时间（monotonic），用于节流
         self.last_credential_refresh = 0.0
+        # 换新口令后仍被拒（疑似被手机 App 顶下线）
+        self.refresh_was_kicked = False
         self._connection_listener = None
 
         # MQTT 参数：必须优先用 deviceInfo 实时返回的凭据。
