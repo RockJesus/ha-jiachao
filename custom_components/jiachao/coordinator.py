@@ -27,7 +27,8 @@ class JiaChaoCoordinator:
         self.device_info = device_info
         self.options = options
         self.device_id = str(device.get("ID", ""))
-        self.device_alias = str(device.get("alias", device.get("name", "家超智能灯")))
+        # 注意用 or 链：alias 键存在但为空串时 .get 的默认值不生效
+        self.device_alias = str(device.get("alias") or device.get("name") or "家超智能灯")
         self.device_model = str(device.get("model", device.get("mpid", "")))
         self._state_listener = None
         # 上次刷新 MQTT 凭据的时间（monotonic），用于节流

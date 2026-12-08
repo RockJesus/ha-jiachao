@@ -131,9 +131,24 @@ def is_device_supported(device: dict) -> bool:
     pid = str(device.get("product_id", "")).upper()
     return dtype in SUPPORTED_DTYPES or pid in SUPPORTED_PRODUCT_IDS
 
+def device_display_name(device: dict, fallback: str = "家超设备") -> str:
+    """设备展示名：alias/name/昵称 依次取第一个非空，全部为空才用 fallback。
+
+    ``dict.get("alias", default)`` 在「键存在但值为空串」时不会回退，
+    云端别名被清空后设备名会退化成空 —— 必须用 or 链判断。
+    """
+    if not isinstance(device, dict):
+        return fallback
+    for key in ("alias", "name", "nickName", "nickname", "title"):
+        value = str(device.get(key) or "").strip()
+        if value:
+            return value
+    return fallback
+
+
 def device_label(device: dict) -> str:
     """设备展示名（名称 + 型号 + 类别），用于配置流程下拉选项。"""
-    name = str(device.get("alias") or device.get("name") or "家超设备")
+    name = device_display_name(device)
     model = str(device.get("model") or device.get("mpid") or "")
     dtype = str(device.get("dtype", "")).upper()
     pid = str(device.get("product_id", "")).upper()

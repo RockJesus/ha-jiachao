@@ -233,7 +233,7 @@ class JiaChaoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured()
 
                 return self.async_create_entry(
-                    title=f"家超 {device.get('alias', device.get('name', '智能灯'))}",
+                    title=f"家超 {device.get('alias') or device.get('name') or '智能灯'}",
                     data=data,
                     options={
                         CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,

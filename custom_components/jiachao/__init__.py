@@ -30,6 +30,29 @@ REFRESH_MIN_INTERVAL = 300
 NOTIFY_ID = "jiachao_mqtt_auth"
 
 
+def _device_alias_from_info(device_info: dict) -> str:
+    """从 deviceInfo 里取设备别名（兼容 device 子对象 / 扁平两种结构）。"""
+    if not isinstance(device_info, dict):
+        return ""
+    for source in (device_info.get("device"), device_info):
+        if not isinstance(source, dict):
+            continue
+        for key in ("alias", "name", "nickName", "nickname", "roomName"):
+            value = str(source.get(key) or "").strip()
+            if value:
+                return value
+    return ""
+
+
+def _alias_from_entry_title(entry: ConfigEntry) -> str:
+    """从「家超 睡眠灯」这类标题里剥出设备别名。"""
+    title = str(entry.title or "").strip()
+    for prefix in ("家超 ", "家超"):
+        if title.startswith(prefix):
+            return title[len(prefix):].strip()
+    return title
+
+
 async def _async_start_reauth(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """触发「重新认证」流程（兼容同步/协程两种签名）。
 
@@ -223,6 +246,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     device = entry.data.get("_device") or {}
     if not device and device_info:
         device = device_info.get("device", device_info)
+
+    # 云端设备列表的 alias 可能被清空（别名/房间由云端另一侧维护）。
+    # 依次用 deviceInfo、entry 标题兜底，并把结果写回，避免设备名退化成空。
+    device = dict(device)
+    if not str(device.get("alias") or "").strip():
+        resolved = _device_alias_from_info(device_info) or _alias_from_entry_title(entry)
+        if resolved:
+            device["alias"] = resolved
+            data = dict(entry.data)
+            data["_device"] = device
+            hass.config_entries.async_update_entry(entry, data=data)
+            _LOGGER.debug("jiachao 设备别名为空，已补齐为「%s」", resolved)
 
     # MQTT 用户名由 deviceId_zone+userId 拼成，userId 为空会被 broker 直接拒连，必须补齐
     if not user_id and token:
