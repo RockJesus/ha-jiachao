@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import collections
 import json
 import logging
 import random
@@ -125,6 +126,8 @@ class JiaChaoMQTT:
         self._reject_logged_at = 0.0
         self._auth_failure_handler = None
         self._last_message: dict | None = None
+        # 最近收到的原始消息（环形缓冲，供调试服务回显协议往返）
+        self._recent: collections.deque = collections.deque(maxlen=100)
         # 当前色温（wv 0-1000，0=暖 1000=冷），初始自然白
         self._last_wv = DEFAULT_WV
         # 当前亮度（lc 0-255）：改色温时保持亮度不变
@@ -240,7 +243,11 @@ class JiaChaoMQTT:
 
         def on_message(cl, userdata, msg):
             _LOGGER.debug("jiachao mqtt msg %s = %s", msg.topic, msg.payload[:500])
-            self._last_message = {"topic": msg.topic, "payload": msg.payload.decode("utf-8", "replace")}
+            payload_text = msg.payload.decode("utf-8", "replace")
+            self._last_message = {"topic": msg.topic, "payload": payload_text}
+            self._recent.append(
+                {"at": time.monotonic(), "topic": msg.topic, "payload": payload_text}
+            )
             if self._state_callback:
                 try:
                     self._state_callback(self._last_message)
@@ -307,6 +314,24 @@ class JiaChaoMQTT:
             raise JiaChaoNotConnected(
                 f"家超设备命令下发失败（rc={getattr(info, 'rc', 'unknown')}）"
             )
+
+    def publish_raw(self, payload: str) -> None:
+        """按原文下发一条命令（调试用：不做 {"m":{"req":...}} 封装，便于试探协议）。"""
+        if not self.client or not self.client.is_connected():
+            raise JiaChaoNotConnected("家超设备未连接，命令未发送（连接恢复后请重试）")
+        _LOGGER.debug("jiachao publish raw = %s", payload)
+        info = self.client.publish(self._cmd_topic, payload, qos=0)
+        if info is not None and getattr(info, "rc", 0) != 0:
+            raise JiaChaoNotConnected(
+                f"家超设备命令下发失败（rc={getattr(info, 'rc', 'unknown')}）"
+            )
+
+    def recent_messages(self, since: float | None = None) -> list[dict]:
+        """返回最近收到的状态消息（since 为 time.monotonic() 时间戳，可只取之后的）。"""
+        items = list(self._recent)
+        if since is None:
+            return items
+        return [m for m in items if m["at"] >= since]
 
     def _req(self, action: str, **fields) -> dict:
         req = {"a": action, "rand": random.randint(100000, 999999)}

@@ -4,14 +4,19 @@
 """
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import time
 
+import voluptuous as vol
+
 from homeassistant.components import persistent_notification
+from homeassistant.core import ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import JiaChaoAPI, JiaChaoAuthError, JiaChaoCodeRequiredError
@@ -25,6 +30,14 @@ _LOGGER = logging.getLogger(__name__)
 
 # 凭据刷新节流（秒）：避免云端风控下反复登录
 REFRESH_MIN_INTERVAL = 300
+
+# 调试服务：按原文向设备下发命令并回显期间收到的状态消息，用于试探协议
+SERVICE_PUBLISH_RAW = "publish_raw"
+SERVICE_PUBLISH_RAW_SCHEMA = vol.Schema({
+    vol.Required("payload"): cv.string,
+    vol.Optional("wait", default=3): vol.All(vol.Coerce(float), vol.Range(min=0, max=30)),
+    vol.Optional("entry_id"): cv.string,
+})
 
 # 持久通知 id（固定值，保证同一问题只留一条，重复触发只更新内容）
 NOTIFY_ID = "jiachao_mqtt_auth"
@@ -192,6 +205,40 @@ async def _async_recover_mqtt(
     return False
 
 
+def _pick_coordinator(hass: HomeAssistant, entry_id: str | None):
+    entries = hass.data.get(DOMAIN, {})
+    if entry_id:
+        return entries.get(entry_id)
+    for key, value in entries.items():
+        if not key.startswith("_") and hasattr(value, "mqtt"):
+            return value
+    return None
+
+
+async def _async_handle_publish_raw(call: ServiceCall) -> ServiceResponse:
+    """按原文下发一条命令，返回等待期间设备回传的原始消息。"""
+    coordinator = _pick_coordinator(call.hass, call.data.get("entry_id"))
+    if coordinator is None:
+        raise HomeAssistantError("家超集成未就绪（找不到已加载的配置项）")
+
+    since = time.monotonic()
+    await call.hass.async_add_executor_job(
+        coordinator.mqtt.publish_raw, call.data["payload"]
+    )
+    wait = call.data.get("wait", 3)
+    if wait:
+        await asyncio.sleep(wait)
+    messages = await call.hass.async_add_executor_job(
+        coordinator.mqtt.recent_messages, since
+    )
+    return {
+        "sent": call.data["payload"],
+        "received": [
+            {"topic": m["topic"], "payload": m["payload"]} for m in messages
+        ],
+    }
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """设置集成入口：建 API、取设备详情、连 MQTT。"""
     # setup 重试/重载时先清掉上一轮的残留连接。上一轮若半途抛异常退出，
@@ -307,6 +354,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
 
         hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+        if not hass.services.has_service(DOMAIN, SERVICE_PUBLISH_RAW):
+            hass.services.async_register(
+                DOMAIN, SERVICE_PUBLISH_RAW, _async_handle_publish_raw,
+                schema=SERVICE_PUBLISH_RAW_SCHEMA,
+                supports_response=SupportsResponse.OPTIONAL,
+            )
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
         await hass.async_add_executor_job(coordinator.mqtt.disconnect)

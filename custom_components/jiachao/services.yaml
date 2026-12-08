@@ -1,0 +1,28 @@
+publish_raw:
+  name: 下发原始命令
+  description: 按原文向设备下发一条 MQTT 命令，并回显等待期间设备回传的原始消息。用于排查协议问题，普通使用不需要调用。
+  fields:
+    payload:
+      name: 命令内容
+      description: 完整的 JSON 文本，例如 {"m":{"req":{"a":"value_set","mo":225,"rand":123456}}}。
+      required: true
+      example: '{"m":{"req":{"a":"value_set","mo":225,"rand":123456}}}'
+      selector:
+        text:
+    wait:
+      name: 等待回显秒数
+      description: 下发后等待设备回传的时间，默认 3 秒，最长 30 秒。
+      required: false
+      default: 3
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 1
+          unit_of_measurement: 秒
+    entry_id:
+      name: 配置项 ID
+      description: 多台设备时可指定配置项 ID，留空则用第一个已加载的设备。
+      required: false
+      selector:
+        text:
