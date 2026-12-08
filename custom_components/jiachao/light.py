@@ -169,8 +169,10 @@ class JiaChaoLight(LightEntity, RestoreEntity):
                 changed = True
 
         # 亮度 lc 0-255（同步给 mqtt，改色温时保持此亮度）
+        # 关灯回执里 lc 常为 0，那不是"亮度 0"，不覆盖已有亮度，
+        # 否则之后单独调色温会带着 lc=0 下发，灯直接不亮
         lc = res.get("lc")
-        if isinstance(lc, int):
+        if isinstance(lc, int) and lc > 0:
             self._attr_brightness = max(0, min(255, lc))
             self._coordinator.mqtt.set_last_brightness(lc)
             changed = True
