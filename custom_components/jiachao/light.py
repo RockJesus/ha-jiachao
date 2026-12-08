@@ -12,10 +12,12 @@ from homeassistant.components.light import (
     LightEntity,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.restore_state import RestoreEntity
 
 from .const import (
     DOMAIN,
@@ -52,7 +54,7 @@ async def async_setup_entry(
     async_add_entities([JiaChaoLight(coordinator)], update_before_add=True)
 
 
-class JiaChaoLight(LightEntity):
+class JiaChaoLight(LightEntity, RestoreEntity):
     """家超 W800 智能灯实体（开关 / 亮度 / 颜色）。"""
 
     _attr_has_entity_name = True
@@ -227,8 +229,34 @@ class JiaChaoLight(LightEntity):
         self.async_write_ha_state()
 
     async def async_added_to_hass(self) -> None:
-        """加入 HA 时按真实连接状态初始化可用性。"""
+        """加入 HA：按真实连接状态初始化可用性，并恢复上次已知状态。
+
+        设备不上报 retained 状态、也不周期上报，HA 重启后要等它下次变化才会刷新，
+        期间亮度/色温会显示为未知。这里用 HA 状态存储兜底，之后照常被设备推送覆盖。
+        """
+        await super().async_added_to_hass()
         self._attr_available = self._coordinator.is_mqtt_connected()
+
+        last = await self.async_get_last_state()
+        if last is None:
+            return
+        if last.state in (STATE_ON, STATE_OFF):
+            self._attr_is_on = last.state == STATE_ON
+        brightness = last.attributes.get(ATTR_BRIGHTNESS)
+        if isinstance(brightness, int) and brightness > 0:
+            self._attr_brightness = max(0, min(255, brightness))
+            # 同步给 MQTT 层：后续只调色温时保持这个亮度，不会跳回默认值
+            self._coordinator.mqtt.set_last_brightness(self._attr_brightness)
+        kelvin = last.attributes.get(ATTR_COLOR_TEMP_KELVIN)
+        if isinstance(kelvin, int):
+            self._attr_color_temp_kelvin = max(
+                COLOR_TEMP_MIN_K, min(COLOR_TEMP_MAX_K, kelvin)
+            )
+            self._coordinator.mqtt.set_last_color_temp(self._attr_color_temp_kelvin)
+        _LOGGER.debug(
+            "jiachao 已恢复上次状态：on=%s brightness=%s kelvin=%s",
+            self._attr_is_on, self._attr_brightness, self._attr_color_temp_kelvin,
+        )
 
     async def async_will_remove_from_hass(self) -> None:
         """移除时清理未触发的防抖定时器。"""

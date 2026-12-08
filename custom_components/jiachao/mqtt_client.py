@@ -337,6 +337,14 @@ class JiaChaoMQTT:
         """状态同步：记录设备实际亮度（供改色温时保持）。"""
         self._last_lc = max(0, min(BRIGHTNESS_MAX, int(brightness_0_255)))
 
+    def set_last_color_temp(self, kelvin: int) -> None:
+        """状态恢复：记录设备实际色温（供改亮度时保持），不下发命令。"""
+        k = max(COLOR_TEMP_MIN_K, min(COLOR_TEMP_MAX_K, int(kelvin)))
+        self._last_wv = max(0, min(
+            WV_MAX,
+            int(round((k - COLOR_TEMP_MIN_K) / (COLOR_TEMP_MAX_K - COLOR_TEMP_MIN_K) * WV_MAX)),
+        ))
+
     def set_color_temp(self, kelvin: int) -> int:
         """调色温（暖→冷渐变）：kelvin 2700-6500 → wv 0-1000。
 
