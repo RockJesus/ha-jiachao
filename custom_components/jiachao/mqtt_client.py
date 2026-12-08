@@ -16,6 +16,7 @@ import logging
 import random
 import ssl
 import threading
+import time
 
 import paho.mqtt.client as mqtt
 
@@ -118,6 +119,10 @@ class JiaChaoMQTT:
         # 凭据被拒标记：on_connect 置位，由集成 setup 据此刷新云端凭据重连
         self.credentials_rejected = False
         self.last_connect_reason = ""
+        # 认证被拒次数与上次记日志时间：同一个原因最多每 10 分钟记一条 ERROR，
+        # 否则后台无限重连会把这个错误刷成上百条（v2.3.4 实测 850+ 条）。
+        self.reject_count = 0
+        self._reject_logged_at = 0.0
         self._auth_failure_handler = None
         self._last_message: dict | None = None
         # 当前色温（wv 0-1000，0=暖 1000=冷），初始自然白
@@ -196,6 +201,7 @@ class JiaChaoMQTT:
             if _rc_is_success(rc):
                 self.credentials_rejected = False
                 self.last_connect_reason = ""
+                self.reject_count = 0
                 _LOGGER.debug("jiachao mqtt connected")
                 self._connected.set()
                 cl.subscribe(self._state_prefix, qos=0)
@@ -204,7 +210,19 @@ class JiaChaoMQTT:
                 return
             if _rc_is_auth_failure(rc):
                 self.credentials_rejected = True
-                _LOGGER.error("jiachao mqtt 认证被拒（%s），将回云端刷新凭据", reason)
+                self.reject_count += 1
+                now = time.monotonic()
+                if self.reject_count == 1 or now - self._reject_logged_at >= 600:
+                    self._reject_logged_at = now
+                    _LOGGER.error(
+                        "jiachao mqtt 认证被拒（%s），将回云端刷新凭据（累计 %d 次）",
+                        reason, self.reject_count,
+                    )
+                else:
+                    _LOGGER.debug(
+                        "jiachao mqtt 认证被拒（%s，第 %d 次，日志已抑制）",
+                        reason, self.reject_count,
+                    )
                 handler = self._auth_failure_handler
                 if handler is not None:
                     try:

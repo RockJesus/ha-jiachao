@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import time
 
@@ -27,6 +28,19 @@ REFRESH_MIN_INTERVAL = 300
 
 # 持久通知 id（固定值，保证同一问题只留一条，重复触发只更新内容）
 NOTIFY_ID = "jiachao_mqtt_auth"
+
+
+async def _async_start_reauth(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """触发「重新认证」流程（兼容同步/协程两种签名）。
+
+    ``ConfigEntry.async_start_reauth`` 在新版 HA 里是 ``@callback``（同步、返回 None），
+    旧版是协程。直接 ``await`` 会在新版抛
+    ``TypeError: 'NoneType' object can't be awaited``，把整个 setup 打挂
+    （v2.3.4 在 HA 2026.12 实测：本该弹重新认证，结果变成 setup 失败）。
+    """
+    result = entry.async_start_reauth(hass)
+    if inspect.isawaitable(result):
+        await result
 
 
 def _notify_auth_issue(hass: HomeAssistant, kicked: bool, reason: str) -> None:
@@ -84,11 +98,11 @@ async def _async_refresh_mqtt_credentials(
         )
     except JiaChaoCodeRequiredError as err:
         _LOGGER.error("jiachao 刷新凭据需短信验证码，请重新配置集成: %s", err)
-        await entry.async_start_reauth(hass)
+        await _async_start_reauth(hass, entry)
         return False
     except JiaChaoAuthError as err:
         _LOGGER.error("jiachao 账号认证失败，需要重新认证: %s", err)
-        await entry.async_start_reauth(hass)
+        await _async_start_reauth(hass, entry)
         return False
     except Exception as err:  # noqa: BLE001
         _LOGGER.warning("jiachao 刷新凭据时登录失败（稍后自动重试）: %s", err)
@@ -157,6 +171,18 @@ async def _async_recover_mqtt(
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """设置集成入口：建 API、取设备详情、连 MQTT。"""
+    # setup 重试/重载时先清掉上一轮的残留连接。上一轮若半途抛异常退出，
+    # 它创建的 paho 客户端不会被回收，会拿着过期口令每 60 秒重连一次、
+    # 持续刷「认证被拒」（v2.3.4 实测刷了 850+ 条 / 14 小时）。
+    stale = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if stale is not None:
+        try:
+            await hass.async_add_executor_job(stale.mqtt.disconnect)
+            _LOGGER.debug("jiachao 已断开上一轮残留的 MQTT 连接")
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("jiachao 清理残留 MQTT 连接失败: %s", err)
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+
     api = JiaChaoAPI(async_get_clientsession(hass))
     token = entry.data.get("token", "")
     user_id = entry.data.get("user_id", "")
@@ -216,34 +242,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     }
     coordinator = JiaChaoCoordinator(hass, api, device, device_info, options)
 
-    # MQTT 连接放执行器线程（阻塞握手）
-    await hass.async_add_executor_job(coordinator.connect_mqtt)
+    # setup 后半段任何异常都必须断开已建好的 MQTT 客户端再抛出，
+    # 否则 paho 后台线程会一直重连，留下永不退出的「幽灵连接」。
+    try:
+        # MQTT 连接放执行器线程（阻塞握手）
+        await hass.async_add_executor_job(coordinator.connect_mqtt)
 
-    # 启动即被拒（口令过期）→ 回云端换新口令重连
-    if coordinator.mqtt.credentials_rejected:
-        await _async_recover_mqtt(hass, entry, api, coordinator, trigger="setup")
-    elif coordinator.mqtt.is_connected:
-        _dismiss_auth_notification(hass)
+        # 启动即被拒（口令过期）→ 回云端换新口令重连
+        if coordinator.mqtt.credentials_rejected:
+            await _async_recover_mqtt(hass, entry, api, coordinator, trigger="setup")
+        elif coordinator.mqtt.is_connected:
+            _dismiss_auth_notification(hass)
 
-    # 运行期重连被拒时同样刷新（回调在 paho 线程，切回事件循环线程执行）
-    def _on_auth_failure() -> None:
-        hass.loop.call_soon_threadsafe(
-            hass.async_create_task,
-            _async_recover_mqtt(
-                hass, entry, api, coordinator, trigger="reconnect",
-            ),
-        )
+        # 运行期重连被拒时同样刷新（回调在 paho 线程，切回事件循环线程执行）
+        def _on_auth_failure() -> None:
+            hass.loop.call_soon_threadsafe(
+                hass.async_create_task,
+                _async_recover_mqtt(
+                    hass, entry, api, coordinator, trigger="reconnect",
+                ),
+            )
 
-    coordinator.mqtt.set_auth_failure_handler(_on_auth_failure)
+        coordinator.mqtt.set_auth_failure_handler(_on_auth_failure)
 
-    if not coordinator.mqtt.is_connected:
-        _LOGGER.error(
-            "jiachao MQTT 未连上（%s），开关暂不可用；实体与最后状态保留",
-            coordinator.mqtt.last_connect_reason or "连接超时",
-        )
+        if not coordinator.mqtt.is_connected:
+            _LOGGER.error(
+                "jiachao MQTT 未连上（%s），开关暂不可用；实体与最后状态保留",
+                coordinator.mqtt.last_connect_reason or "连接超时",
+            )
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except Exception:
+        await hass.async_add_executor_job(coordinator.mqtt.disconnect)
+        raise
     return True
 
 
