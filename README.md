@@ -58,6 +58,19 @@
 
 账号下的其他型号（RGB 彩灯、灯带、吸顶灯、开关、窗帘、安防等）会显示为「待支持」——它们的 MQTT 协议尚未抓包，没有真实流量数据无法安全实现。如需扩展，请抓取该型号的流量（模拟器 + Reqable，流程同本灯）后提 Issue / PR。
 
+## 🛠 调试服务
+
+排查时可以用 `jiachao.publish_raw` 按原文向设备下发一条命令，并拿到设备在等待时间内回传的原始消息：
+
+```yaml
+service: jiachao.publish_raw
+data:
+  payload: '{"m":{"req":{"a":"value_set","mo":225,"rand":123456}}}'
+  wait: 3
+```
+
+回传的 `received` 里含每条消息的 topic 与 payload，主要用于确认协议行为。日常使用不需要调用。
+
 ## ❓ 常见问题
 
 | 问题 | 说明 |
