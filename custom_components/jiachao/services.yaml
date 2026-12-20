@@ -26,3 +26,8 @@ publish_raw:
       required: false
       selector:
         text:
+
+mqtt_probe:
+  name: 探测 MQTT 连接
+  description: 用当前云端凭据对家超 MQTT 服务器做一组连接探测（不同协议版本、客户端 ID、空口令等），返回每种参数组合的握手结果。仅用于排查「认证被拒 / 未授权」，凭据在结果中做掩码处理。
+  fields: {}

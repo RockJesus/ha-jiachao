@@ -36,6 +36,8 @@ class JiaChaoCoordinator:
         # 换新口令后仍被拒（疑似被手机 App 顶下线）
         self.refresh_was_kicked = False
         self._connection_listener = None
+        # 后台自愈任务句柄（卸载时取消）
+        self.self_heal_task = None
 
         # MQTT 参数：必须优先用 deviceInfo 实时返回的凭据。
         # 配置时存下的 _device["mqtt"] 口令是登录会话下发的、会过期；
